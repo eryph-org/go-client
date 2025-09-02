@@ -1,0 +1,26 @@
+{
+  "name": "go-client",
+  "private": true,
+  "packageManager": "pnpm@10.5.2",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "generate": "oapi-codegen -package compute_api -generate types,client,spec -o compute_api/generated_client.go swagger.json",
+    "generate:clean": "rimraf compute_api/generated_client.go && pnpm generate",
+    "build": "node scripts/build-all.js",
+    "build:clean": "rimraf build && pnpm build",
+    "test": "go test ./...",
+    "test:runtime": "go test ./runtime/...",
+    "test:compute": "go test ./compute/...",
+    "test:compute_api": "go test ./compute_api/...",
+    "test:e2e": "go test ./e2e/...",
+    "lint": "golangci-lint run ./...",
+    "clean": "rimraf compute_api/generated_client.go build node_modules"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "rimraf": "^5.0.0"
+  }
+}

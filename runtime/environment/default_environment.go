@@ -120,6 +120,10 @@ func (e *DefaultEnvironment) Platform() string {
 	return runtime.GOOS
 }
 
+func (e *DefaultEnvironment) Getenv(key string) string {
+	return os.Getenv(key)
+}
+
 // Process operations
 
 func (e *DefaultEnvironment) ProcessRunning(pid int, name string) (bool, error) {

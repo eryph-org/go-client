@@ -3,8 +3,6 @@ package config
 import (
 	"encoding/json"
 	"net/url"
-	"os"
-	"path/filepath"
 
 	"github.com/eryph-org/go-client/runtime/environment"
 )
@@ -19,7 +17,17 @@ type ConfigStore struct {
 
 // NewConfigStore creates a new ConfigStore instance
 func NewConfigStore(configName string, basePath string, env environment.Environment, location ConfigStoreLocation) *ConfigStore {
-	storePath := filepath.Join(basePath, ".eryph")
+	storePath := env.Join(basePath, ".eryph")
+	return &ConfigStore{
+		configName:  configName,
+		environment: env,
+		location:    location,
+		storePath:   storePath,
+	}
+}
+
+// NewConfigStoreWithExistingPath creates a ConfigStore with an already complete store path
+func NewConfigStoreWithExistingPath(configName string, storePath string, env environment.Environment, location ConfigStoreLocation) *ConfigStore {
 	return &ConfigStore{
 		configName:  configName,
 		environment: env,
@@ -34,21 +42,15 @@ func GetStore(location ConfigStoreLocation, env environment.Environment, configN
 	
 	switch location {
 	case CurrentDirectory:
-		cwd, _ := os.Getwd()
-		basePath = cwd
-	case User:
-		if environment.IsWindows(env) {
-			basePath = os.Getenv("APPDATA")
-		} else {
-			homeDir, _ := env.HomeDir()
-			basePath = filepath.Join(homeDir, ".config")
-		}
+		configPath, _ := env.GetConfigPath(environment.CurrentDirectory)
+		basePath = env.Dir(configPath)  // Get parent dir since GetConfigPath returns path WITH .eryph
+	case UserHome:
+		configPath, _ := env.GetConfigPath(environment.UserHome)  
+		basePath = env.Dir(configPath)  // Get parent dir since GetConfigPath returns path WITH .eryph
 	case System:
-		if environment.IsWindows(env) {
-			basePath = os.Getenv("PROGRAMDATA")
-		} else {
-			basePath = "/etc"
-		}
+		// For system, GetConfigPath already returns the final .eryph directory path
+		configPath, _ := env.GetConfigPath(environment.System)
+		return NewConfigStoreWithExistingPath(configName, configPath, env, location)
 	default:
 		return nil
 	}
@@ -95,7 +97,7 @@ func (cs *ConfigStore) GetClientCredentials(clients []*ClientData, identityProvi
 	var credentials []*ClientCredentials
 	
 	for _, client := range clients {
-		keyFileName := filepath.Join(cs.storePath, "private", client.ID+".key")
+		keyFileName := cs.environment.Join(cs.storePath, "private", client.ID+".key")
 		
 		if !cs.environment.FileExists(keyFileName) {
 			continue
@@ -171,5 +173,5 @@ func (cs *ConfigStore) getSettings() *ClientConfig {
 
 // getConfigFilePath returns the full path to the configuration file
 func (cs *ConfigStore) getConfigFilePath() string {
-	return filepath.Join(cs.storePath, cs.configName+".config")
+	return cs.environment.Join(cs.storePath, cs.configName+".config")
 }

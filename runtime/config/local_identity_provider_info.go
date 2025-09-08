@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 
@@ -123,7 +122,7 @@ func (l *LocalIdentityProviderInfo) getMetadata() map[string]interface{} {
 	var applicationDataPath string
 	
 	if environment.IsWindows(l.environment) {
-		applicationDataPath = os.Getenv("PROGRAMDATA")
+		applicationDataPath = l.environment.Getenv("PROGRAMDATA")
 		if applicationDataPath == "" {
 			applicationDataPath = "C:\\ProgramData"
 		}

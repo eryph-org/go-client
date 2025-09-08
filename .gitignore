@@ -12,6 +12,8 @@ build/
 *.test
 *.out
 coverage.txt
+coverage.out
+coverage.html
 
 # IDE/Editor files
 .vscode/
@@ -33,5 +35,5 @@ desktop.ini
 *.temp
 
 # Compiled binaries (executable names)
-eryph-cli
-eryph-cli.exe
+build/*
+.claude/settings.local.json

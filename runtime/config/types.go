@@ -10,7 +10,7 @@ type ConfigStoreLocation int
 
 const (
 	CurrentDirectory ConfigStoreLocation = iota
-	User
+	UserHome
 	System
 )
 

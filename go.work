@@ -4,5 +4,6 @@ use (
 	./cmd/eryph-cli
 	./compute
 	./compute_api
+	./e2e
 	./runtime
 )

@@ -1,0 +1,217 @@
+trigger:
+  branches:
+    include: 
+      - main
+      - develop
+  paths:
+    exclude:
+      - '*.md'
+      - 'docs/**'
+      - 'examples/**'
+
+pr:
+  branches:
+    include: 
+      - main
+  paths:
+    exclude:
+      - '*.md'
+      - 'docs/**'
+
+variables:
+  GO_VERSION: '1.21'
+  PNPM_VERSION: '10.5.2'
+
+stages:
+  - stage: UnitTests
+    displayName: 'Unit Tests'
+    jobs:
+      - job: Test
+        displayName: 'Run Unit Tests'
+        strategy:
+          matrix:
+            linux:
+              vmImage: 'ubuntu-latest'
+              os: 'linux'
+              goarch: 'amd64'
+            windows:
+              vmImage: 'windows-latest'
+              os: 'windows'
+              goarch: 'amd64'
+            macos:
+              vmImage: 'macOS-latest'
+              os: 'darwin'
+              goarch: 'amd64'
+        pool:
+          vmImage: $(vmImage)
+        
+        steps:
+          - task: GoTool@0
+            displayName: 'Install Go $(GO_VERSION)'
+            inputs:
+              version: $(GO_VERSION)
+
+          - task: NodeTool@0
+            displayName: 'Install Node.js'
+            inputs:
+              versionSpec: '18.x'
+
+          - script: |
+              npm install -g pnpm@$(PNPM_VERSION)
+              pnpm --version
+            displayName: 'Install pnpm'
+
+          - script: pnpm install --frozen-lockfile
+            displayName: 'Install dependencies'
+
+          - script: go version && go env
+            displayName: 'Go environment info'
+
+          - script: |
+              go test -v -race -coverprofile=coverage.out -covermode=atomic ./runtime/... ./compute/...
+            displayName: 'Run unit tests with coverage'
+            env:
+              CGO_ENABLED: 1
+
+          - task: PublishTestResults@2
+            condition: succeededOrFailed()
+            inputs:
+              testRunner: 'JUnit'
+              testResultsFiles: '**/TEST-*.xml'
+              testRunTitle: 'Unit Tests ($(os)-$(goarch))'
+
+          - task: PublishCodeCoverageResults@2
+            condition: and(succeeded(), eq(variables['os'], 'linux'))
+            inputs:
+              summaryFileLocation: 'coverage.out'
+              codecoverageTool: 'go'
+
+  - stage: E2ETests
+    displayName: 'E2E Tests'
+    dependsOn: UnitTests
+    condition: and(succeeded(), or(eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(variables['Build.SourceBranch'], 'refs/heads/develop')))
+    jobs:
+      - job: E2ETest
+        displayName: 'Run E2E Tests'
+        pool:
+          name: 'Eryph-Custom-Pool'
+          demands:
+            - eryph-zero
+            - admin-access
+        
+        steps:
+          - task: GoTool@0
+            displayName: 'Install Go $(GO_VERSION)'
+            inputs:
+              version: $(GO_VERSION)
+
+          - script: go version && go env
+            displayName: 'Go environment info'
+
+          - powershell: |
+              Write-Host "Checking eryph-zero status..."
+              $process = Get-Process -Name "eryph-zero" -ErrorAction SilentlyContinue
+              if ($process) {
+                  Write-Host "✓ eryph-zero is running (PID: $($process.Id))"
+              } else {
+                  Write-Error "✗ eryph-zero is not running"
+                  exit 1
+              }
+              
+              $lockFile = "C:\ProgramData\eryph\zero\.lock"
+              if (Test-Path $lockFile) {
+                  $content = Get-Content $lockFile -Raw
+                  Write-Host "✓ Lock file found: $content"
+              } else {
+                  Write-Error "✗ Lock file not found at $lockFile"
+                  exit 1
+              }
+            displayName: 'Verify eryph-zero availability'
+            condition: eq(variables['Agent.OS'], 'Windows_NT')
+
+          - script: |
+              echo "Running E2E tests..."
+              go test -v -timeout=10m ./e2e
+            displayName: 'Run E2E tests'
+            env:
+              CGO_ENABLED: 0
+
+          - task: PublishTestResults@2
+            condition: succeededOrFailed()
+            inputs:
+              testRunner: 'JUnit'
+              testResultsFiles: '**/TEST-*.xml'
+              testRunTitle: 'E2E Tests'
+
+  - stage: Build
+    displayName: 'Build Artifacts'
+    dependsOn: UnitTests
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: BuildBinaries
+        displayName: 'Build Cross-Platform Binaries'
+        pool:
+          vmImage: 'ubuntu-latest'
+        
+        steps:
+          - task: GoTool@0
+            displayName: 'Install Go $(GO_VERSION)'
+            inputs:
+              version: $(GO_VERSION)
+
+          - task: NodeTool@0
+            displayName: 'Install Node.js'
+            inputs:
+              versionSpec: '18.x'
+
+          - script: |
+              npm install -g pnpm@$(PNPM_VERSION)
+              pnpm install --frozen-lockfile
+            displayName: 'Install dependencies'
+
+          - script: pnpm run build
+            displayName: 'Build all platforms'
+
+          - task: PublishBuildArtifacts@1
+            inputs:
+              pathToPublish: 'build'
+              artifactName: 'binaries'
+              artifactType: 'container'
+            displayName: 'Publish build artifacts'
+
+  - stage: Release
+    displayName: 'Release'
+    dependsOn: 
+      - UnitTests
+      - E2ETests
+      - Build
+    condition: and(succeeded(), startsWith(variables['Build.SourceBranch'], 'refs/tags/v'))
+    jobs:
+      - job: GitHubRelease
+        displayName: 'Create GitHub Release'
+        pool:
+          vmImage: 'ubuntu-latest'
+        
+        steps:
+          - task: DownloadBuildArtifacts@0
+            inputs:
+              artifactName: 'binaries'
+              downloadPath: '$(System.ArtifactsDirectory)'
+
+          - task: GitHubRelease@1
+            inputs:
+              gitHubConnection: 'github-connection'
+              repositoryName: 'eryph-org/go-client'
+              action: 'create'
+              target: '$(Build.SourceVersion)'
+              tagSource: 'gitTag'
+              tagPattern: 'v*'
+              releaseNotesSource: 'inline'
+              releaseNotesInline: |
+                ## Changes
+                
+                See [CHANGELOG.md](CHANGELOG.md) for detailed changes.
+              assets: '$(System.ArtifactsDirectory)/binaries/**/*'
+              isDraft: false
+              isPreRelease: false
+            displayName: 'Create GitHub Release'

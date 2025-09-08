@@ -15,6 +15,10 @@
     "test:compute": "go test ./compute/...",
     "test:compute_api": "go test ./compute_api/...",
     "test:e2e": "go test ./e2e/...",
+    "test:unit": "go test ./runtime/... ./compute/... ./compute_api/... -short",
+    "test:coverage": "go test ./... -coverprofile=coverage.out && go tool cover -html=coverage.out -o coverage.html",
+    "test:coverage:text": "go test ./... -coverprofile=coverage.out && go tool cover -func=coverage.out",
+    "test:watch": "find . -name '*.go' | entr -r pnpm test:unit",
     "lint": "golangci-lint run ./...",
     "clean": "rimraf compute_api/generated_client.go build node_modules"
   },

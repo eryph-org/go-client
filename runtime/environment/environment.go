@@ -28,6 +28,9 @@ type Environment interface {
 	HomeDir() (string, error)
 	IsAdmin() (bool, error)
 	Platform() string // "windows", "linux", "darwin"
+	
+	// Environment variables
+	Getenv(key string) string
 
 	// Process operations
 	ProcessRunning(pid int, name string) (bool, error)

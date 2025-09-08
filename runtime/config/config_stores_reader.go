@@ -129,7 +129,7 @@ func (r *ConfigStoresReader) GetClients() []*ClientData {
 		}
 	}
 	
-	// Sort by store location priority (CurrentDirectory=0, User=1, System=2)
+	// Sort by store location priority (CurrentDirectory=0, UserHome=1, System=2)
 	for i := 0; i < len(allClientsByStore); i++ {
 		for j := i + 1; j < len(allClientsByStore); j++ {
 			if allClientsByStore[i].storeLocation > allClientsByStore[j].storeLocation {
@@ -207,7 +207,7 @@ func (r *ConfigStoresReader) GetEndpoints() map[string]*url.URL {
 func getStores(env environment.Environment, configName string) []*ConfigStore {
 	return []*ConfigStore{
 		GetStore(CurrentDirectory, env, configName),
-		GetStore(User, env, configName),
+		GetStore(UserHome, env, configName),
 		GetStore(System, env, configName),
 	}
 }

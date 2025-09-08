@@ -24,6 +24,9 @@ type TestEnvironment struct {
 	currentDir  string
 	platform    string // "windows", "linux", "darwin"
 
+	// Environment variables mock
+	envVars map[string]string // key -> value
+
 	// Runtime discovery mock
 	runtimeFiles map[string]*RuntimeInfo // path -> runtime info
 
@@ -38,6 +41,7 @@ func NewTestEnvironment() *TestEnvironment {
 		filePermissions:  make(map[string]os.FileMode),
 		directories:      make(map[string]bool),
 		runningProcesses: make(map[int]string),
+		envVars:          make(map[string]string),
 		runtimeFiles:     make(map[string]*RuntimeInfo),
 		systemClients:    make(map[string]*SystemClientInfo),
 
@@ -107,6 +111,11 @@ func (e *TestEnvironment) WithSystemClient(identityProvider string, client *Syst
 	return e
 }
 
+func (e *TestEnvironment) WithEnvVar(key, value string) *TestEnvironment {
+	e.envVars[key] = value
+	return e
+}
+
 // Environment interface implementation
 
 func (e *TestEnvironment) ReadFile(filename string) ([]byte, error) {
@@ -150,7 +159,12 @@ func (e *TestEnvironment) Join(elem ...string) string {
 }
 
 func (e *TestEnvironment) Dir(path string) string {
-	return filepath.Dir(path)
+	dir := filepath.Dir(path)
+	// Convert to environment-consistent path separators
+	if e.platform == "windows" {
+		return strings.ReplaceAll(dir, "/", "\\")
+	}
+	return strings.ReplaceAll(dir, "\\", "/")
 }
 
 func (e *TestEnvironment) Base(path string) string {
@@ -194,6 +208,10 @@ func (e *TestEnvironment) IsAdmin() (bool, error) {
 
 func (e *TestEnvironment) Platform() string {
 	return e.platform
+}
+
+func (e *TestEnvironment) Getenv(key string) string {
+	return e.envVars[key]
 }
 
 func (e *TestEnvironment) ProcessRunning(pid int, name string) (bool, error) {
@@ -262,4 +280,22 @@ func (e *TestEnvironment) ListDirectories() []string {
 		dirs = append(dirs, path)
 	}
 	return dirs
+}
+
+// SetPlatform sets the platform for testing
+func (e *TestEnvironment) SetPlatform(platform string) {
+	e.platform = platform
+	// Update default paths based on platform
+	if platform == "windows" {
+		e.homeDir = "C:\\Users\\testuser"
+		e.currentDir = "C:\\Users\\testuser\\project"
+	} else {
+		e.homeDir = "/home/testuser"
+		e.currentDir = "/home/testuser/project"
+	}
+}
+
+// SetSystemClientInfo sets system client info for a specific identity provider
+func (e *TestEnvironment) SetSystemClientInfo(identityProvider, identityEndpoint string, client *SystemClientInfo) {
+	e.systemClients[identityProvider] = client
 }

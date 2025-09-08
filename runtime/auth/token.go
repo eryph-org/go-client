@@ -93,8 +93,9 @@ func NewTokenProvider(creds *config.ClientCredentials, scopes []string, httpClie
 		httpClient = &http.Client{Timeout: 60 * time.Second}
 	}
 	
-	if scopes == nil {
-		scopes = []string{"compute:read", "compute:write"}
+	// Require explicit scopes - no defaults
+	if scopes == nil || len(scopes) == 0 {
+		panic("scopes are required - specify the minimal permissions needed for this operation")
 	}
 	
 	return &TokenProvider{

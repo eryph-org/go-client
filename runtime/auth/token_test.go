@@ -98,7 +98,7 @@ func TestJWTCreation(t *testing.T) {
 		provider := NewTokenProvider(credentials, []string{"compute:read"}, nil)
 		
 		// Test JWT assertion creation
-		assertion, err := provider.createClientAssertion()
+		assertion, err := provider.createClientAssertion("https://localhost:8000/identity/connect/token", legacyClientAssertionJwtType)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,9 +134,83 @@ func TestJWTCreation(t *testing.T) {
 		provider := NewTokenProvider(credentials, []string{"compute:read"}, nil)
 		
 		// Should fail to create JWT assertion
-		_, err := provider.createClientAssertion()
+		_, err := provider.createClientAssertion("https://localhost:8000/identity/connect/token", legacyClientAssertionJwtType)
 		if err == nil {
 			t.Error("Expected error with invalid PEM data")
+		}
+	})
+}
+
+func TestResolveAssertionFormat(t *testing.T) {
+	newProvider := func(serverURL string) *TokenProvider {
+		identityProvider, _ := url.Parse(serverURL + "/identity")
+		creds := &config.ClientCredentials{
+			ID:               "test-client",
+			KeyPairData:      []byte("unused"),
+			IdentityProvider: identityProvider,
+			Configuration:    "test",
+		}
+		return NewTokenProvider(creds, []string{"compute:read"}, nil)
+	}
+
+	t.Run("new_server_advertises_issuer_audience", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"issuer":"` + "http://" + r.Host + `/identity","eryph_client_assertion_audience":"issuer"}`))
+		}))
+		defer server.Close()
+
+		audience, tokenType, err := newProvider(server.URL).resolveAssertionFormat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if audience != server.URL+"/identity" {
+			t.Errorf("expected issuer audience %q, got %q", server.URL+"/identity", audience)
+		}
+		if tokenType != clientAuthenticationJwtType {
+			t.Errorf("expected token type %q, got %q", clientAuthenticationJwtType, tokenType)
+		}
+	})
+
+	t.Run("legacy_server_omits_flag", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"issuer":"http://` + r.Host + `/identity"}`))
+		}))
+		defer server.Close()
+
+		audience, tokenType, err := newProvider(server.URL).resolveAssertionFormat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if audience != server.URL+"/identity/connect/token" {
+			t.Errorf("expected token-endpoint audience, got %q", audience)
+		}
+		if tokenType != legacyClientAssertionJwtType {
+			t.Errorf("expected legacy token type %q, got %q", legacyClientAssertionJwtType, tokenType)
+		}
+	})
+
+	t.Run("issuer_flag_but_missing_issuer_fails_closed", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"eryph_client_assertion_audience":"issuer"}`))
+		}))
+		defer server.Close()
+
+		if _, _, err := newProvider(server.URL).resolveAssertionFormat(); err == nil {
+			t.Error("expected an error when the issuer audience is required but the issuer is missing")
+		}
+	})
+
+	t.Run("discovery_unreachable_fails_closed", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer server.Close()
+
+		if _, _, err := newProvider(server.URL).resolveAssertionFormat(); err == nil {
+			t.Error("expected an error when the discovery document cannot be read")
 		}
 	})
 }
@@ -287,6 +361,13 @@ func TestTokenRequestFlow(t *testing.T) {
 	t.Run("successful_token_request", func(t *testing.T) {
 		// Mock server that returns a valid token response
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Serve the discovery document for the negotiation step.
+			if r.URL.Path == "/.well-known/openid-configuration" {
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"issuer":"http://` + r.Host + `","eryph_client_assertion_audience":"issuer"}`))
+				return
+			}
+
 			// Verify request method and headers
 			if r.Method != "POST" {
 				t.Errorf("Expected POST request, got %s", r.Method)
@@ -329,9 +410,9 @@ func TestTokenRequestFlow(t *testing.T) {
 				t.Error("Client assertion is empty")
 			}
 			
-			scopes := r.Form.Get("scopes")
-			if scopes != "compute:read,compute:write" {
-				t.Errorf("Expected scopes 'compute:read,compute:write', got '%s'", scopes)
+			scope := r.Form.Get("scope")
+			if scope != "compute:read compute:write" {
+				t.Errorf("Expected scope 'compute:read compute:write', got '%s'", scope)
 			}
 			
 			// Return valid token response
@@ -402,8 +483,13 @@ func TestTokenRequestFlow(t *testing.T) {
 	})
 	
 	t.Run("invalid_json_response", func(t *testing.T) {
-		// Mock server that returns invalid JSON
+		// Mock server that serves valid discovery but an invalid token response
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/.well-known/openid-configuration" {
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"issuer":"http://` + r.Host + `"}`))
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.Write([]byte("invalid-json"))
 		}))
@@ -446,8 +532,8 @@ func TestTokenRequestFlow(t *testing.T) {
 			t.Error("Expected error for network failure")
 		}
 		
-		if !strings.Contains(err.Error(), "token request failed") {
-			t.Errorf("Expected error about token request failure, got: %v", err)
+		if !strings.Contains(err.Error(), "discovery document") {
+			t.Errorf("Expected error about reading the discovery document, got: %v", err)
 		}
 	})
 }

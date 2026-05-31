@@ -138,19 +138,26 @@ func (tp *TokenProvider) GetAccessTokenWithContext(ctx context.Context) (string,
 
 // requestNewToken requests a new token from the authorization server
 func (tp *TokenProvider) requestNewToken() (*TokenResponse, error) {
+	// Determine the client-assertion format the server expects (negotiated via discovery).
+	audience, tokenType, err := tp.resolveAssertionFormat()
+	if err != nil {
+		return nil, err
+	}
+
 	// Create JWT client assertion
-	assertion, err := tp.createClientAssertion()
+	assertion, err := tp.createClientAssertion(audience, tokenType)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create client assertion: %w", err)
 	}
-	
+
 	// Prepare request
 	form := url.Values{}
 	form.Set("grant_type", "client_credentials")
 	form.Set("client_id", tp.credentials.ID)
 	form.Set("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
 	form.Set("client_assertion", assertion)
-	form.Set("scopes", strings.Join(tp.scopes, ","))
+	// eryph expects the standard space-delimited "scope" parameter.
+	form.Set("scope", strings.Join(tp.scopes, " "))
 	
 	tokenEndpoint := tp.credentials.IdentityProvider.String() + "/connect/token"
 	req, err := http.NewRequest("POST", tokenEndpoint, strings.NewReader(form.Encode()))
@@ -184,22 +191,70 @@ func (tp *TokenProvider) requestNewToken() (*TokenResponse, error) {
 	return tokenResp, nil
 }
 
-// createClientAssertion creates a JWT client assertion for authentication
-func (tp *TokenProvider) createClientAssertion() (string, error) {
+// Discovery metadata flag advertised by OpenIddict 7+ eryph servers. When present with the value
+// "issuer", the server requires the issuer as the client-assertion audience together with the
+// "client-authentication+jwt" token type. Older servers omit it and expect the token endpoint.
+const (
+	clientAssertionAudienceIssuer = "issuer"
+	clientAuthenticationJwtType   = "client-authentication+jwt"
+	legacyClientAssertionJwtType  = "JWT"
+)
+
+// resolveAssertionFormat reads the identity provider's discovery document to determine the
+// client-assertion audience and token type the server expects. It fails closed: every eryph
+// server serves a discovery document, so a failure to read it is a real error rather than a
+// silent downgrade to a format the server would reject.
+func (tp *TokenProvider) resolveAssertionFormat() (audience string, tokenType string, err error) {
+	metadataURL := tp.credentials.IdentityProvider.String() + "/.well-known/openid-configuration"
+
+	resp, err := tp.httpClient.Get(metadataURL)
+	if err != nil {
+		return "", "", fmt.Errorf("could not read the identity provider's discovery document: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("could not read the identity provider's discovery document: status %d", resp.StatusCode)
+	}
+
+	var discovery struct {
+		Issuer                  string `json:"issuer"`
+		ClientAssertionAudience string `json:"eryph_client_assertion_audience"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&discovery); err != nil {
+		return "", "", fmt.Errorf("could not parse the identity provider's discovery document: %w", err)
+	}
+
+	if strings.EqualFold(discovery.ClientAssertionAudience, clientAssertionAudienceIssuer) {
+		// The server explicitly requires the issuer as the audience, so a discovery document that
+		// advertises this but omits the issuer is invalid and must fail rather than downgrade to a
+		// legacy assertion the server would reject.
+		if discovery.Issuer == "" {
+			return "", "", fmt.Errorf("the identity provider requires the issuer as the client-assertion audience, but its discovery document does not contain an issuer")
+		}
+		return discovery.Issuer, clientAuthenticationJwtType, nil
+	}
+
+	// Older servers don't advertise the flag and expect the token endpoint as the audience.
+	return tp.credentials.IdentityProvider.String() + "/connect/token", legacyClientAssertionJwtType, nil
+}
+
+// createClientAssertion creates a JWT client assertion for authentication. The audience and token
+// type are negotiated with the server via resolveAssertionFormat.
+func (tp *TokenProvider) createClientAssertion(audience, tokenType string) (string, error) {
 	now := time.Now().Unix()
-	
+
 	// Create JWT header
 	header := map[string]interface{}{
 		"alg": "RS256",
-		"typ": "JWT",
+		"typ": tokenType,
 	}
-	
+
 	// Create JWT claims
-	tokenEndpoint := tp.credentials.IdentityProvider.String() + "/connect/token"
 	claims := map[string]interface{}{
 		"iss": tp.credentials.ID,     // issuer
 		"sub": tp.credentials.ID,     // subject
-		"aud": tokenEndpoint,         // audience
+		"aud": audience,              // audience
 		"jti": generateJTI(),         // JWT ID
 		"iat": now,                   // issued at
 		"exp": now + 300,             // expires in 5 minutes
